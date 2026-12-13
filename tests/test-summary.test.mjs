@@ -658,6 +658,53 @@ test('136b: no inline steps and nothing advertised hides the section', () => {
   assert.equal(h.node['summary-steps'].hidden, true);
 });
 
+test('136c: a step written on a bare reported test opens the card on its steps fold', () => {
+  const h = load({ testrunDetail: detail({ status: 'passed' }) });
+  h.mod.render();
+  assert.equal(h.node['test-summary'].hidden, true); // 'Nothing behind this result'
+  h.state.testrunDetail.data.attributes.steps = [{ title: 'a', pos: 0, status: 'passed' }];
+  h.mod.refreshSteps();
+  assert.equal(h.node['test-summary'].hidden, false);
+  assert.equal(h.node['summary-steps'].hidden, false);
+  assert.equal(h.node['summary-steps-count'].textContent, '1');
+  assert.equal(h.node['test-summary-empty'].children.length, 0); // the empty line is gone
+  assert.equal(h.node['tab-test-summary'].querySelectorAll('.status-dot').length, 1);
+});
+
+test('136d: a cleared step stays in the list as a bare ring with no status word', () => {
+  const h = load({ testrunDetail: detail({ status: 'failed', steps: [{ title: 'a', pos: 0, status: 'passed' }] }) });
+  h.mod.render();
+  const body = h.node['summary-steps-body'];
+  assert.equal(body.querySelectorAll('.summary-step-status').length, 1);
+  h.state.testrunDetail.data.attributes.steps = [{ title: 'a', pos: 0, status: null }];
+  h.mod.refreshSteps();
+  assert.equal(body.querySelectorAll('.summary-step-title').length, 1);
+  assert.equal(body.querySelectorAll('.summary-step-status').length, 0);
+  assert.equal(body.querySelector('.summary-step-dot').children[0].dataset.icon, 'radio_button_unchecked');
+});
+
+test('136e: a step write repaints only the steps fold — the other folds keep their images', () => {
+  const h = load({ testrunDetail: detail({ status: 'passed', steps: [{ title: 'a', pos: 0, status: 'passed' }] }) });
+  h.mod.render();
+  h.calls.releases.length = 0;
+  h.calls.hydrates.length = 0;
+  h.mod.refreshSteps();
+  for (const g of ['summary-artifacts', 'summary-failure', 'result-attachments']) {
+    assert.equal(h.calls.releases.includes(g), false, g);
+  }
+  assert.deepEqual(h.calls.hydrates, []);
+});
+
+test('136f: a pending test keeps its card shut through a step write', () => {
+  const h = load({ testrunDetail: detail({ status: 'pending' }) });
+  h.mod.render();
+  h.state.testrunDetail.data.attributes.steps = [{ title: 'a', pos: 0, status: 'passed' }];
+  h.mod.refreshSteps();
+  assert.equal(h.node['test-summary'].hidden, true);
+  assert.equal(h.node['summary-steps-body'].children.length, 0);
+  assert.equal(h.calls.empties.at(-1).title, 'Nothing reported yet');
+});
+
 test('137: a read that lands after the tester paged on paints nothing', async () => {
   const gate = deferred();
   const h = load({ stepsDoc: () => gate.promise });
