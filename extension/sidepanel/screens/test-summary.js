@@ -117,7 +117,11 @@ const TestSummary = (() => {
     renderSummaryArtifacts(attrs);
     renderSummaryMeta(attrs);
     renderSummaryStepsSection(attrs);
-    // All four hidden = an empty accordion, which a bare manual pass reaches often.
+    paintSummaryFilled(box, status);
+  }
+
+  // All four hidden = an empty accordion, which a bare manual pass reaches often.
+  function paintSummaryFilled(box, status) {
     const filled = ['summary-failure', 'summary-artifacts', 'summary-meta', 'summary-steps']
       .some((id) => $(id) && !$(id).hidden);
     box.hidden = !filled;
@@ -125,7 +129,17 @@ const TestSummary = (() => {
     paintSectionMark(filled ? StatusIcons.normStatus(status) : '');
   }
 
-  // Status and message are the only fields the panel changes, so they patch the detail, no re-read.
+  // A step write repaints only the steps fold: a full render re-downloads every artifact thumbnail.
+  function refreshSummarySteps() {
+    const box = $('test-summary');
+    const attrs = state.testrunDetail?.data?.attributes;
+    const status = attrs?.status;
+    if (!box || !attrs || !status || status === 'pending') return; // a hidden card stays hidden
+    renderSummaryStepsSection(attrs);
+    paintSummaryFilled(box, status);
+  }
+
+  // Status and message patch the detail here; a step write patches `steps` (refreshSummarySteps).
   function refreshResultSummary(record) {
     const attrs = state.testrunDetail?.data?.attributes;
     if (!record) return;
@@ -613,6 +627,7 @@ const TestSummary = (() => {
   return {
     render: renderResultSummary,
     refresh: refreshResultSummary,
+    refreshSteps: refreshSummarySteps,
     hide: hideResultSummary,
     toggleDisclosure: toggleSummaryDisclosure,
     paintSteps: paintSummarySteps,

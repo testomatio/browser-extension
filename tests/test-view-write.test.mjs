@@ -215,6 +215,7 @@ function load(opts = {}) {
       render: () => { calls.summary.push('render'); },
       hide: () => { calls.summary.push('hide'); },
       refresh: () => { calls.summary.push('refresh'); calls.order.push('refreshSummary'); },
+      refreshSteps: () => { calls.summary.push('refreshSteps'); },
     },
     // A landed verdict only asks the meta pair to repaint and re-gate, so the stub records the ask.
     TestMeta: {
@@ -285,18 +286,113 @@ test('57: the first click on an unset step writes passed at its web position', a
   assert.equal(s.saving, false);
 });
 
-test('58: the cycle wraps — skipped goes back to passed', async () => {
+test('58: the cycle wraps — skipped clears the step, written as null like the web runner', async () => {
   const h = load();
-  const s = h.step({ state: 'skipped' });
+  const s = h.step({ state: 'skipped', pos: 2, title: 'Pay' });
   h.fn.cycleStep(s, h.state.records[0]);
   await h.lex.stepWriteChain();
-  assert.equal(h.calls.setStep[0].body.status, 'passed');
-  // …and the two steps in between, so "wraps" is not just "always passed".
+  assert.deepEqual(h.calls.setStep, [{ id: 7, body: { title: 'Pay', status: null, pos: 2 } }]);
+  assert.equal(s.state, 'unset');
+  assert.equal(s.ctrl.dataset.state, 'unset');
+  assert.equal(s.ctrl.children.length, 0); // the bare ring, no mark left in it
+  for (const c of ['passed', 'failed', 'skipped']) assert.equal(s.li.classList.contains(c), false, c);
+  // …and the step in between, so "wraps" is not just "always unset".
   const mid = load();
   const a = mid.step({ state: 'passed' });
   mid.fn.cycleStep(a, mid.state.records[0]);
   await mid.lex.stepWriteChain();
   assert.equal(mid.calls.setStep[0].body.status, 'failed');
+});
+
+test('58a: a cleared step starts the cycle again at passed', async () => {
+  const h = load();
+  const s = h.step({ state: 'skipped' });
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  assert.deepEqual(h.calls.setStep.map((c) => c.body.status), [null, 'passed']);
+  assert.equal(s.state, 'passed');
+});
+
+test('58b: a rejected clear puts the skipped mark back', async () => {
+  const h = load();
+  h.on.setStep = async () => { throw new Error('boom'); };
+  const s = h.step({ state: 'skipped' });
+  s.li.classList.add('skipped'); // as renderTriState painted it
+  h.fn.cycleStep(s, h.state.records[0]);
+  assert.equal(s.state, 'unset'); // optimistic, before the chain settles
+  await h.lex.stepWriteChain();
+  assert.equal(s.state, 'skipped');
+  assert.equal(s.ctrl.dataset.state, 'skipped');
+  assert.equal(s.li.classList.contains('skipped'), true);
+  assert.deepEqual(h.calls.toasts, [{ msg: 'Step not saved: boom', error: true }]);
+});
+
+test('58c: a stored step replaces its own `pos` in the cached detail and repaints Summary', async () => {
+  const h = load();
+  h.state.testrunDetail = { data: { attributes: { status: 'passed', steps: [
+    { title: 'Open', status: 'passed', pos: 0 },
+    { title: 'Pay', status: 'failed', pos: 2 },
+    { title: 'Leave', status: 'passed', pos: 4 },
+  ] } } };
+  const s = h.step({ state: 'skipped', pos: 2, title: 'Pay' });
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  // The server's own order: the rewritten step drops out and lands last.
+  assert.deepEqual(plain(h.state.testrunDetail.data.attributes.steps), [
+    { title: 'Open', status: 'passed', pos: 0 },
+    { title: 'Leave', status: 'passed', pos: 4 },
+    { title: 'Pay', status: null, pos: 2 },
+  ]);
+  assert.deepEqual(h.calls.summary, ['refreshSteps']);
+});
+
+test('58d: a first write on a detail with no steps yet starts the list', async () => {
+  const h = load();
+  h.state.testrunDetail = { data: { attributes: { status: 'passed' } } };
+  const s = h.step({ pos: 1, title: 'Open' });
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  assert.deepEqual(plain(h.state.testrunDetail.data.attributes.steps), [{ title: 'Open', status: 'passed', pos: 1 }]);
+  assert.deepEqual(h.calls.summary, ['refreshSteps']);
+});
+
+test('58e: a rejected write leaves the cached steps and Summary alone', async () => {
+  const h = load();
+  h.on.setStep = async () => { throw new Error('boom'); };
+  const steps = [{ title: 'Pay', status: 'skipped', pos: 2 }];
+  h.state.testrunDetail = { data: { attributes: { status: 'passed', steps } } };
+  const s = h.step({ state: 'skipped', pos: 2, title: 'Pay' });
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  assert.deepEqual(plain(h.state.testrunDetail.data.attributes.steps), [{ title: 'Pay', status: 'skipped', pos: 2 }]);
+  assert.deepEqual(h.calls.summary, []);
+});
+
+test('58f: a write that lands after the tester moved to another test patches nothing', async () => {
+  const h = load({ records: [rec(7), rec(8)] });
+  const gate = deferred();
+  h.on.setStep = async () => gate.promise;
+  const s = h.step({ pos: 0, title: 'Open' });
+  h.fn.cycleStep(s, h.state.records[0]);
+  await settle();
+  h.state.currentRecordId = 8; // test 8 is open now, with its own detail
+  h.state.testrunDetail = { data: { attributes: { status: 'passed', steps: [] } } };
+  gate.resolve({});
+  await h.lex.stepWriteChain();
+  assert.deepEqual(plain(h.state.testrunDetail.data.attributes.steps), []);
+  assert.deepEqual(h.calls.summary, []);
+});
+
+test('58g: with no detail to patch the write still lands and Summary is not asked', async () => {
+  const h = load();
+  const s = h.step();
+  h.fn.cycleStep(s, h.state.records[0]);
+  await h.lex.stepWriteChain();
+  assert.equal(h.calls.setStep.length, 1);
+  assert.equal(h.state.testrunDetail, null);
+  assert.deepEqual(h.calls.summary, []);
 });
 
 test('59: a step whose own write is still in flight refuses a second click', async () => {

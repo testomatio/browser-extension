@@ -266,8 +266,8 @@ function renderLocalCheckboxes(record) {
   });
 }
 
-// Web-runner cycle: first click => passed, then passed -> failed -> skipped; no unset write.
-const STEP_OPTIONS = ['passed', 'failed', 'skipped'];
+// Web-runner cycle: passed -> failed -> skipped -> unset -> passed; unset is written as null.
+const STEP_OPTIONS = ['passed', 'failed', 'skipped', 'unset'];
 // `unset` is the caller's choice: the ring control draws nothing, the summary dot a ring.
 const STEP_ICON = { passed: 'check', failed: 'close', skipped: 'remove' };
 
@@ -321,18 +321,31 @@ function cycleStep(s, record) {
   s.state = next;
   paintStep(s);
   s.saving = true;
+  const step = { title: s.title, status: next === 'unset' ? null : next, pos: s.pos };
   const run = async () => {
     try {
-      await TestomatAPI.setStep(record.id, { title: s.title, status: next, pos: s.pos });
+      await TestomatAPI.setStep(record.id, step);
     } catch (e) {
       s.state = prev;
       paintStep(s);
       toast(`Step not saved: ${e.message}`, { error: true });
+      return;
     } finally {
       s.saving = false;
     }
+    patchServerStep(record, step);
   };
   stepWriteChain = stepWriteChain.then(run, run);
+}
+
+// Mirrors the server's write (the same `pos` dropped, the step appended), so Summary needs no re-read.
+function patchServerStep(record, step) {
+  if (String(state.currentRecordId) !== String(record.id)) return; // moved on: the next open re-reads
+  const attrs = state.testrunDetail?.data?.attributes;
+  if (!attrs) return;
+  const kept = Array.isArray(attrs.steps) ? attrs.steps.filter((x) => x?.pos !== step.pos) : [];
+  attrs.steps = [...kept, { ...step }];
+  TestSummary.refreshSteps();
 }
 
 // Priority rides the JSON:API detail (v2 omits it) and lands late; this only says the read is in.
